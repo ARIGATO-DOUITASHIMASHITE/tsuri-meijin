@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>釣り名人への道(仮) 試作0.8</title>
+<meta name="description" content="釣り名人への道(仮)の試作ゲーム、0.8。昼は、霧のかかった地図から釣り場（堤防・磯・川・湖）を選び、水の中の影と天候を見て釣る。釣れない理由を読んで、エサの深さ・オモリ・ハリス・針・エサを変える。湖では、ルアーの形と動きを変える。夜は、自分の魚屋で、いけすの魚をお客さんに売る。ドット絵の、日本語の釣りゲーム。パソコンの横長の画面と、スマホの縦・横の画面で、指でも遊べる。">
+<style>
+html,body{margin:0;height:100%;background:#17263a;color:#f4efe2;overflow:hidden;overscroll-behavior:none;touch-action:none;font:16px/1.6 "BIZ UDPGothic","Hiragino Sans","Yu Gothic UI",Meiryo,sans-serif}
+#canvas{display:block;outline:none;margin:0 auto;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+#status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#17263a;padding:16px;text-align:center}
+#status[hidden],#bar[hidden],#again[hidden]{display:none}
+#bar{width:min(320px,80vw);height:10px;background:#33424f}
+#fill{width:0;height:100%;background:#ffb52e}
+#msg{white-space:pre-line;max-width:34em;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+#again{font:bold 18px/1 inherit;font-family:inherit;min-height:52px;padding:0 28px;border:0;background:#ffb52e;color:#16222e;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0">このブラウザでは動きません。</canvas>
+<div id="status"><div id="msg">読み込んでいます…（約15MB）</div><div id="bar"><div id="fill"></div></div><button id="again" hidden>もう一度読み込む</button></div>
+<script>
+// 確認用のページだけの決まり：遊びの記録を、公開中のページの記録と別の名前で残す
+try { const open0 = indexedDB.open.bind(indexedDB); indexedDB.open = (n, ...v) => open0('trial08' + n, ...v); } catch (e) {}
+</script>
+<script>
+// 落ちた時の手がかり。この端末の中だけに、短く残す（外へは送らない。名前などの個人の情報は入れない）
+window.LOG = (() => {
+  const KEY = 'tsuri_log_08', now = Date.now, t0 = now();
+  let store = null, old = null, mem = null;
+  try { store = window.localStorage; old = JSON.parse(store.getItem(KEY) || 'null'); } catch (e) { store = null; }
+  const cur = { start: t0, beat: t0, end: '', state: '読み込み', day: 0, casts: 0, path: [], err: [], mb: 0, tex: 0, wasm: 0, js: 0, hide: 0, size: innerWidth + 'x' + innerHeight + ' x' + (window.devicePixelRatio || 1) };
+  const NAME = { title: '題名', map: '地図', card: '釣り場の案内', ready: '投げる前', fly: '投げた', sink: '沈む', wait: '待っている', bite: 'アタリ', fight: '巻いている', last: '釣りの終わり', end: '終わりの画面', talk: '釣り人の話', news: '新聞', scene: '出来事の絵', keys: '次の釣り場', night: '夜の画面', shop: 'お店', tally: '店じまい', tackle: '釣具屋' };
+  const save = () => {
+    cur.beat = now();
+    try { cur.wasm = mem ? Math.round(mem.buffer.byteLength / 1048576) : 0; } catch (e) {}
+    try { cur.js = Math.round((performance.memory ? performance.memory.usedJSHeapSize : 0) / 1048576); } catch (e) {}
+    try { store && store.setItem(KEY, JSON.stringify(cur)); } catch (e) {}
+  };
+  // 本体が使うメモリの大きさを知るために、始まる時に覚える
+  const find = r => { try { const x = (r.instance || r).exports; for (const k in x) if (x[k] && x[k].buffer && x[k].grow) mem = x[k]; } catch (e) {} return r; };
+  if (window.WebAssembly) for (const k of ['instantiate', 'instantiateStreaming']) { const f = WebAssembly[k]; if (f) WebAssembly[k] = (...a) => f.apply(WebAssembly, a).then(find); }
+  const nav = () => { try { return performance.getEntriesByType('navigation')[0].type; } catch (e) { return ''; } };
+  // 前回の閉じ方を、分かる事だけで書く。原因は決めつけない
+  function stopped() {
+    const o = old;
+    if (!o || !o.start || o.state === '読み込み' || o.state === 'title') return '';
+    if (o.end === 'pagehide' && nav() !== 'reload' && !document.wasDiscarded && !(o.err || []).length) return '';
+    if (o.end === 'pagehide' && o.beat && t0 - o.beat > 6e4 && !(o.err || []).length) return '';
+    const how = o.end === '止まった' ? '止まった画面が出た' : o.end === 'pagehide' ? 'ページが読み込み直された' : o.hide ? '別の画面を見ている間に、端末が閉じた' : '遊んでいる間に、急に閉じた';
+    const m = Math.max(0, Math.round((o.beat - o.start) / 6e4));
+    return [how + (document.wasDiscarded ? '（端末がメモリを空けた印あり）' : ''), '場面 ' + (NAME[o.state] || o.state) + '　' + o.day + '日目　' + o.casts + '投　始めて' + m + '分',
+      'その前 ' + (o.path || []).map(x => NAME[x] || x).join('→'),
+      'メモリ 本体' + o.wasm + 'MB（中身' + o.mb + '）絵' + o.tex + 'MB ページ' + o.js + 'MB　画面 ' + o.size,
+      '誤り ' + ((o.err || []).join(' / ') || '無し')].join('\n');
+  }
+  const last = stopped();
+  addEventListener('pagehide', () => { cur.end = cur.end || 'pagehide'; save(); });
+  addEventListener('pageshow', e => { if (e.persisted && cur.end === 'pagehide') { cur.end = ''; save(); } });
+  document.addEventListener('visibilitychange', () => { cur.hide = document.visibilityState === 'hidden' ? 1 : 0; save(); });
+  setInterval(save, 3000);
+  return {
+    stopped: () => last,
+    at(state, day, casts, mb, tex) { if (cur.state !== state) { cur.path = [...cur.path, cur.state].slice(-8); cur.state = state; } cur.day = day; cur.casts = casts; cur.mb = mb; cur.tex = tex; if (!['fly', 'sink', 'bite'].includes(state)) save(); },
+    err(t) { t = String(t).slice(0, 160); if (cur.err[cur.err.length - 1] !== t) cur.err = [...cur.err, t].slice(-4); save(); },
+    end(t) { cur.end = t; save(); }
+  };
+})();
+</script>
+<script>
+const msg = document.getElementById('msg'), fill = document.getElementById('fill'), bar = document.getElementById('bar'), again = document.getElementById('again'), statusBox = document.getElementById('status');
+let step = '準備', started = false, failed = false;
+const lines = [];      // 本体が出した誤りの文。止まった時に見せる
+again.addEventListener('click', () => location.reload());
+function show(text, button) { msg.textContent = text; bar.hidden = true; again.hidden = !button; statusBox.hidden = false; }
+// 止まった時は、どの段で何が起きたかを必ず画面に出す。最初の1つだけを出す
+function fail(e) {
+  if (failed) return;
+  failed = true;
+  LOG.err(e && e.message || e); LOG.end('止まった');
+  const why = String(e && e.message || e || '理由は分かりません');
+  show((started ? '途中で止まりました。' : 'うまく始まりませんでした。') + 'この画面の写真を送ってください。\n\n止まった所：' + step + '\n' + why + (lines.length ? '\n' + lines.slice(-3).join('\n') : ''), true);
+  console.error(e);
+}
+// 遊べなくなる誤りだけで止める。音の準備の失敗などは、覚えておくだけにして続ける
+const fatal = e => (window.WebAssembly && e instanceof WebAssembly.RuntimeError) || /Aborted\(|out of memory|unreachable|null function|memory access/i.test(String(e && e.message || e));
+let frames = 0;      // 本体が次のこまを頼んだ数。誤りの後にこれが止まったら、遊びも止まっている
+const raf0 = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = f => { frames++; return raf0(f); };
+const onError = e => {
+  if (!e) return;
+  if (fatal(e)) return fail(e);
+  lines.push(String(e.message || e).slice(0, 200));
+  LOG.err(e.message || e);
+  const n = frames;
+  if (started) setTimeout(() => { if (frames === n && document.visibilityState === 'visible') fail(e); }, 1500);
+};
+addEventListener('unhandledrejection', e => onError(e.reason));
+addEventListener('error', e => onError(e.error || e.message));
+document.getElementById('canvas').addEventListener('webglcontextlost', () => { if (!failed) { failed = true; LOG.err('画面の絵が消えた'); LOG.end('止まった'); show('画面の絵が消えました。ほかのアプリを開いた後などに起きます。\n下のボタンを押すと、閉じた所の続きから始められます。', true); } });
+
+// 本体（wasm）は圧縮して置き、ここで戻す。読めた量は、2つのファイルを合わせて出す
+const SIZES = {"index.wasm.gz": 10153810, "index.pck":4885148};
+const got = {}, realFetch = window.fetch.bind(window);
+let lastMove = Date.now();
+function progress(name, n) {
+  got[name] = n; lastMove = Date.now();
+  const a = Object.values(got).reduce((x, y) => x + y, 0), b = Object.values(SIZES).reduce((x, y) => x + y, 0);
+  if (failed || started || !b) return;
+  bar.hidden = false; again.hidden = true;
+  fill.style.width = Math.min(100, 100 * a / b) + '%';
+  msg.textContent = '読み込んでいます… ' + (Math.min(a, b) / 1e6).toFixed(1) + ' / ' + (b / 1e6).toFixed(1) + 'MB';
+}
+const watch = setInterval(() => {
+  if (started || failed) return clearInterval(watch);
+  const quiet = Date.now() - lastMove;
+  if (step === '読み込み' && quiet > 20000) show('20秒、読み込みが進んでいません。電波を確かめて、下のボタンを押してください。\n（このまま待っても、つながれば続きます）', true);
+  else if (step !== '読み込み' && quiet > 60000) fail(lines.pop() || '1分たっても次へ進みません');
+}, 1000);
+async function bytes(name) {
+  const pack = window.PACK && window.PACK[name];
+  if (pack) { const s = atob(pack), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a; }
+  step = '読み込み';
+  const r = await realFetch(name);
+  if (!r.ok) throw new Error(name + ' が読めません（' + r.status + '）');
+  if (!r.body) return new Uint8Array(await r.arrayBuffer());
+  const parts = [], reader = r.body.getReader();
+  let n = 0;
+  for (;;) { const { done, value } = await reader.read(); if (done) break; parts.push(value); n += value.length; progress(name, n); }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+async function load(u, o) {
+  const n = String(u && u.url || u).split('/').pop().split('?')[0];
+  if (n === 'index.wasm') {
+    let b = await bytes('index.wasm.gz');
+    if (b[0] === 0x1f && b[1] === 0x8b) {
+      if (!window.DecompressionStream) throw new Error('このブラウザは古く、圧縮を戻せません。Chrome を新しくしてください');
+      step = '圧縮を戻す';
+      b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    }
+    if (b[0] !== 0 || b[1] !== 0x61 || b[2] !== 0x73 || b[3] !== 0x6d) throw new Error('本体の中身が壊れています（' + b.length + '）');
+    step = '本体を始める';
+    if (!failed) msg.textContent = '始めています…（10秒ほどかかることがあります）';
+    return new Response(b, { headers: { 'Content-Type': 'application/wasm' } });
+  }
+  if (n === 'index.pck') return new Response(await bytes('index.pck'));
+  return realFetch(u, o);
+}
+window.fetch = (u, o) => load(u, o).catch(e => { fail(e); throw e; });
+
+// 音は、最初に画面を触った時から鳴らせる。指を離した時にも起こし直す
+const Audio0 = window.AudioContext || window.webkitAudioContext, ctxs = [];
+if (Audio0) window.AudioContext = class extends Audio0 { constructor(...a) { super(...a); ctxs.push(this); } };
+for (const t of ['touchend', 'pointerup', 'click', 'keydown']) addEventListener(t, () => { for (const c of ctxs) if (c.state !== 'running' && c.state !== 'closed') c.resume().catch(() => {}); }, true);
+// 音の位置を数える部品が読めない場所でも、音は出るようにする（部品の代わりに、素通しの物をつなぐ）
+if (window.AudioWorklet) {
+  const add = AudioWorklet.prototype.addModule;
+  AudioWorklet.prototype.addModule = async function (path) {
+    try { return await add.call(this, path); } catch (e) { lines.push('音の部品: ' + e); }
+    try { return await add.call(this, URL.createObjectURL(new Blob([await (await realFetch(path)).text()], { type: 'text/javascript' }))); } catch (e) { lines.push('音の部品2: ' + e); }
+    window.AudioWorkletNode = function (ctx) { const n = ctx.createGain(); n.port = { postMessage() {}, close() {}, onmessage: null }; n.parameters = new Map([['reset', { value: 0, setValueAtTime() {} }]]); return n; };
+  };
+}
+</script>
+<script src="index.js"></script>
+<script>
+if (typeof Engine === 'undefined') fail('index.js が読めません');
+else {
+  const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":4885148,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+  GODOT_CONFIG.serviceWorker = undefined;
+  GODOT_CONFIG.onPrintError = (...a) => { const s = a.join(' '); lines.push(s.slice(0, 200)); if (/ERROR/.test(s)) LOG.err(s); console.error(s); };
+  GODOT_CONFIG.onExit = c => { if (started) fail('本体が終わりました（' + c + '）'); };
+  const engine = new Engine(GODOT_CONFIG);
+  const missing = Engine.getMissingFeatures({ threads: false });
+  if (missing.length) fail('このブラウザに足りない機能: ' + missing.join('、'));
+  else engine.startGame().then(() => { started = true; step = '遊んでいる間'; if (!failed) statusBox.hidden = true; document.getElementById('canvas').focus(); }, fail);
+}
+</script>
+</body>
+</html>
